@@ -17,7 +17,7 @@ Field Mapper использует два типа тестов:
 
 ```bash
 # Локально
-FIELD_MAPPER_ENV=test ./venv/bin/pytest tests/ -v
+FIELD_MAPPER_ENV=test ./.venv/bin/python -m pytest tests/ -v
 
 # В Docker
 docker-compose run --rm -e FIELD_MAPPER_ENV=test app pytest tests/ -v

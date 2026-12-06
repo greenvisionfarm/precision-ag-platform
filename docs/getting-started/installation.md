@@ -70,13 +70,15 @@ brew install python@3.12 gdal proj geos nodejs
 ### 2. Установка Python зависимостей
 
 ```bash
-python3.12 -m venv venv
-source venv/bin/activate  # Linux/macOS
+python3.12 -m venv .venv
+source .venv/bin/activate  # Linux/macOS
 # или
-venv\Scripts\activate  # Windows
+.venv\Scripts\activate  # Windows
 
-pip install --upgrade pip
-pip install -r requirements.txt
+# Выполните, если в сборке Python не включён pip:
+python -m ensurepip --upgrade
+python -m pip install -r requirements.txt
+python -m pip install --no-deps -e ./libs/dji-drone-meta -e ./libs/ag-isoxml
 ```
 
 ### 3. Установка Node.js зависимостей
@@ -128,7 +130,7 @@ docker run -d -p 6379:6379 redis:latest
 ### Backend тесты
 
 ```bash
-FIELD_MAPPER_ENV=test ./venv/bin/pytest tests/ -v
+FIELD_MAPPER_ENV=test ./.venv/bin/python -m pytest tests/ -v
 ```
 
 **Ожидаемый результат:** 14 passed, 1 skipped
@@ -156,7 +158,7 @@ brew install gdal
 ### Ошибка: `ModuleNotFoundError: No module named 'tornado'`
 
 ```bash
-source venv/bin/activate
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
 

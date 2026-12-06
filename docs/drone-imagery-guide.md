@@ -10,11 +10,11 @@ Field Mapper теперь поддерживает **автономную обр
 
 - ✅ **Загрузка ZIP архива** со снимками (JPEG/TIFF)
 - ✅ **Быстрый режим** — интерполяция NDVI по GPS-точкам (без склейки)
-- ✅ **Режим ортомозаики** — склейка через cv2.Stitcher + геореференсинг
-- ✅ **Геореференсинг** по GPS координатам из EXIF
+- ✅ **Режим panorama** — RGB JPEG склейка через OpenCV Stitcher
+- ⚠️ **Примерная привязка panorama** — bounding box из GPS точек, не ортофотокоррекция
 - ✅ **Авто-определение культуры** (пшеница, кукуруза, подсолнечник, соя и др.)
 - ✅ **NDVI анализ** и разбиение на зоны
-- ✅ **Экспорт** в ISOXML, KMZ для техники
+- ✅ **Экспорт** в TaskData ZIP, legacy custom XML и KMZ
 
 ---
 
@@ -53,7 +53,7 @@ Field Mapper теперь поддерживает **автономную обр
 
 **Статусы:**
 - 🔄 **Обработка снимков (fast)** — интерполяция NDVI по GPS-точкам
-- 🔄 **Обработка снимков (orthomosaic)** — склейка в ортомозаику
+- 🔄 **Обработка снимков (orthomosaic)** — RGB-панорама из OpenCV Stitcher
 - 🔄 **Анализ NDVI...** — расчёт индексов
 - 🔄 **Классификация культуры...** — определение типа
 - ✅ **Обработка завершена!** — готово
@@ -61,6 +61,12 @@ Field Mapper теперь поддерживает **автономную обр
 ---
 
 ## 📸 Рекомендации по съёмке
+
+### Ограничения точности
+
+DJI radiometric output uses the existing `(DN - BlackLevel) / (ExposureTime × Gain)` calculation and a lower bound of 1 for valid pixels. Missing metadata is reported and fallback-based data is marked uncalibrated. Synthetic tests cover masks and metadata handling, but the formula and coefficients have not been validated against reference panels or real Mavic 3M imagery. Do not treat output as verified reflectance without that validation.
+
+The `orthomosaic` mode stitches RGB JPEGs with OpenCV and assigns bounds from camera GPS positions. It does not run photogrammetric bundle adjustment, terrain correction, camera-model georeferencing, or orthorectification. Its output is a panorama with approximate spatial bounds, not a geometrically accurate orthomosaic; do not use it for measurement or prescription geometry.
 
 ### Для DJI Mavic 3M / Phantom 4 RTK
 
@@ -219,19 +225,15 @@ GET /api/task/{task_id}
 - Культура: Пшеница (уверенность 92%)
 - Зоны: 3 (Низкая: 12 га, Средняя: 28 га, Высокая: 10 га)
 
-### Пример 2: Ортомозаика, кукуруза 120 га
+### Пример 2: RGB panorama, кукуруза 120 га
 
 **Данные:**
 - Дрон: Phantom 4 RTK
 - Высота: 120 м
 - Снимков: 180
-- Режим: orthomosaic (склейка)
+- Режим: panorama (склейка RGB JPEG)
 
-**Результат:**
-- Время обработки: ~5-10 мин
-- NDVI диапазон: 0.52 - 0.89
-- Культура: Кукуруза (уверенность 88%)
-- Зоны: 3 (Низкая: 25 га, Средняя: 55 га, Высокая: 40 га)
+Example measurements, timings and classification values on this page are illustrative only; they are not validation results for real imagery.
 
 ---
 

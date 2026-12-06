@@ -1,10 +1,12 @@
 # Карты предписаний ISOXML
 
-**ISOXML** (ISO 11783) — международный стандарт для обмена данными между сельскохозяйственной техникой и системами управления фермой.
+**ISOXML** (ISO 11783) — стандарт обмена данными между сельскохозяйственной техникой и системами управления фермой. Field Mapper currently offers two different exports: a TaskData ZIP and a legacy XML export. The legacy `export_isoxml` endpoint emits the library's custom `<TASKFILE>` schema; it is not standard ISO 11783 TaskData and must not be treated as terminal-ready ISOXML.
+
+The TaskData ZIP contains `TASKDATA/TASKDATA.xml` and a GRD binary grid. Its grid origin, ascending row order and DDI 0006 mass-rate encoding follow the ISO 11783-10/11 field definitions. The generated package is parsed for XML well-formedness, but is not validated against the official XSD or tested on a tractor terminal. Terminal compatibility remains unverified.
 
 ## 🎯 Назначение
 
-Файлы ISOXML используются для:
+Стандартные TaskData файлы используются для:
 - **Карт предписаний (Task File)** для дифференцированного внесения удобрений
 - Совместимости с техникой **John Deere, Claas, Case IH, New Holland**
 - Загрузки в терминалы бортовых компьютеров
@@ -52,11 +54,13 @@ Field Mapper автоматически рассчитывает нормы вн
 | Высокая | 10 га | 0.78 | 350 кг/га | 3 500 кг |
 | **Итого** | **50 га** | — | — | **12 000 кг** |
 
-**Экономия:** ~15% по сравнению с равномерным внесением (250 кг/га × 50 га = 12 500 кг)
+Rates are expressed as kilograms of product per hectare. They are not nutrient kg/ha unless the product composition is known and the conversion is explicitly made. Product composition and agronomic suitability are not validated by these example defaults.
 
 ---
 
-## 📁 Структура ISOXML файла
+## 📁 Legacy XML export format
+
+The **Export ISOXML** endpoint currently returns the custom `<TASKFILE>` XML below. This is an application-specific format, not ISO 11783 TaskData. The diagram describes its structure only; it is not suitable for direct import into tractor terminals.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -92,46 +96,26 @@ Field Mapper автоматически рассчитывает нормы вн
 
 ---
 
-## 🚜 Загрузка в технику
+## 🚜 TaskData ZIP and terminal validation
 
-### John Deere (CommandCenter, Gen4)
+Use the separate TaskData ZIP export for ISO 11783-style transfer. It contains `TASKDATA/TASKDATA.xml` and its referenced `GRD00000.bin`. The package has not been validated against the official XSD or tested on John Deere, Claas, Case IH, or another real terminal. Verify it with the target terminal vendor before field use.
 
-1. Сохраните файл как `TASKDATA.XML`
-2. Скопируйте на USB-накопитель в папку `JOHNDEERE/TASKDATA/`
-3. Вставьте USB в терминал
-4. Меню → **Документы** → **Импорт** → Выберите задачу
+The configured fallback rates are software defaults, not agronomic recommendations. Rates mean kilograms of product per hectare; no nutrient concentration conversion is performed. Product identity, nutrient analysis, and crop-specific suitability must be checked independently.
 
-### Claas (CEMOS, Terminal)
-
-1. Файл `TASKDATA.XML` в корне USB-накопителя
-2. Меню → **Управление данными** → **Импорт**
-3. Выберите задачу для загрузки
-
-### Case IH (AFS Pro)
-
-1. Создайте папку `ISOXML` на USB
-2. Поместите `TASKDATA.XML` внутрь
-3. Меню → **Файлы** → **Импорт ISOXML**
+1. Extract the TaskData ZIP without renaming or omitting its files.
+2. Validate it with the intended terminal or its vendor's import tool before use.
+3. Confirm field boundary, grid orientation, product, displayed rate, and units on that terminal.
 
 ---
 
 ## 🔧 Настройка норм внесения
 
-По умолчанию используются нормы:
+Current fallback values in code are:
 - Низкая зона: 150 кг/га
 - Средняя зона: 250 кг/га
 - Высокая зона: 350 кг/га
 
-Для изменения отредактируйте `src/services/isoxml_service.py`:
-
-```python
-if zone.avg_ndvi < 0.4:
-    rate = 150  # Измените на нужное значение
-elif zone.avg_ndvi < 0.6:
-    rate = 250  # Измените на нужное значение
-else:
-    rate = 350  # Измените на нужное значение
-```
+These are not validated agronomic recommendations. Crop profiles and fallback values live in `src/services/crop_classifier.py` and `src/services/rate_resolver.py`; the legacy exporter does not implement the NDVI thresholds shown in older examples.
 
 ---
 
@@ -147,8 +131,6 @@ else:
 
 - [ISO 11783 стандарт](https://www.iso.org/standard/72947.html)
 - [ISOXML TaskFile спецификация](https://www.isobus.net/)
-- [John Deere Operations Center](https://operationscenter.johndeere.com/)
-- [Claas Connect](https://www.claas-connect.com/)
 
 ---
 

@@ -47,8 +47,12 @@ Open [http://localhost](http://localhost)
 ### Local
 
 ```bash
-python3.12 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt && npm install
+python3.12 -m venv .venv && source .venv/bin/activate
+# If this Python build did not bundle pip:
+python -m ensurepip --upgrade
+python -m pip install -r requirements.txt
+python -m pip install --no-deps -e ./libs/dji-drone-meta -e ./libs/ag-isoxml
+npm install
 python app.py
 ```
 
@@ -142,8 +146,10 @@ Create a fresh environment and install the pinned dependencies and local package
 
 ```bash
 python3.12 -m venv .venv
+# If this Python build did not bundle pip:
+.venv/bin/python -m ensurepip --upgrade
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m pip install -e ./libs/dji-drone-meta -e ./libs/ag-isoxml
+.venv/bin/python -m pip install --no-deps -e ./libs/dji-drone-meta -e ./libs/ag-isoxml
 .venv/bin/python -m pip install flake8
 ```
 
