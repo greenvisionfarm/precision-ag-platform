@@ -10,11 +10,11 @@
 """
 import io
 import logging
-import math
 import struct
 import zipfile
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+from xml.sax.saxutils import quoteattr
 
 import numpy as np
 from shapely.geometry import box, Point
@@ -88,26 +88,27 @@ def _generate_grid(
 
         # Создаем маску для этой зоны
         for row in range(rows):
-            cy = maxy - (row + 0.5) * cell_h
+            cy = miny + (row + 0.5) * cell_h
             for col in range(cols):
                 cx = minx + (col + 0.5) * cell_w
                 if geom_m.contains(Point(cx, cy)):
                     grid[row, col] = zone_idx
 
-    # Центр грида в WGS84
-    center_x = (minx + maxx) / 2
-    center_y = (miny + maxy) / 2
+    # GRD A/B encode the minimum north/east position. Cell values are stored
+    # in ascending north/east order, so the first row starts at the south edge.
     if _to_wgs84:
-        center_pt = _to_wgs84(Point(center_x, center_y))
-        lat = center_pt.y
-        lon = center_pt.x
+        southwest = _to_wgs84(Point(minx, miny))
+        east_neighbor = _to_wgs84(Point(minx + cell_w, miny))
+        north_neighbor = _to_wgs84(Point(minx, miny + cell_h))
+        lat = southwest.y
+        lon = southwest.x
+        lat_res = north_neighbor.y - southwest.y
+        lon_res = east_neighbor.x - southwest.x
     else:
-        lat = center_y
-        lon = center_x
-
-    # Разрешение в градусах (приблизительно)
-    lat_res = resolution_m / 111320.0
-    lon_res = resolution_m / (111320.0 * math.cos(math.radians(lat)))
+        lat = miny
+        lon = minx
+        lat_res = cell_h
+        lon_res = cell_w
 
     meta = {
         "lat": lat,
@@ -159,7 +160,7 @@ def _build_taskdata_xml(
         '  TaskControllerVersion="-"',
         '  DataTransferOrigin="1">',
         '',
-        f'  <TSK A="{task_id}" B="{field_name}" D="{farm_ref}" E="{field_ref}" G="1">',
+        f'  <TSK A="{task_id}" B={quoteattr(str(field_name))} D="{farm_ref}" E="{field_ref}" G="1">',
     ]
 
     # Treatment Zone 0 = нет внесения
@@ -169,12 +170,20 @@ def _build_taskdata_xml(
 
     # Остальные зоны
     for idx, zone in enumerate(zones, 1):
-        rate = zone.get("rate", 0)
+        rate = float(zone.get("rate", 0))
+        if not np.isfinite(rate) or rate < 0:
+            raise ValueError("TaskData application rate must be finite and non-negative")
+        # DDI 0006 stores mg/m² (1 kg/ha = 100 mg/m²). VPN scale 0.01
+        # presents that raw value back as kg/ha, at 0.01 kg/ha resolution.
+        raw_rate_mg_m2 = int(round(rate * 100.0))
         xml_parts.append(f'    <TZN A="{idx}">')
-        xml_parts.append(f'      <PDV B="{rate}" C="{product_ref}" E="{vpn_ref}" A="0006" />')
+        xml_parts.append(
+            f'      <PDV B="{raw_rate_mg_m2}" C="{product_ref}" '
+            f'E="{vpn_ref}" A="0006" />'
+        )
         xml_parts.append(f'    </TZN>')
 
-    xml_parts.append(f'    <TIM D="1" A="{timestamp}" />')
+    xml_parts.append(f'    <TIM D="1" A={quoteattr(timestamp)} />')
     xml_parts.append(f'    <PAN A="{product_ref}">')
     xml_parts.append(f'      <ASP D="1" A="{timestamp}" />')
     xml_parts.append(f'    </PAN>')
@@ -188,14 +197,14 @@ def _build_taskdata_xml(
     xml_parts.append('')
 
     # Partfield
-    xml_parts.append(f'  <PFD A="{field_ref}" C="{field_name}" D="0" />')
+    xml_parts.append(f'  <PFD A="{field_ref}" C={quoteattr(str(field_name))} D="0" />')
 
     # Product
-    xml_parts.append(f'  <PDT A="{product_ref}" B="{product_name}" />')
+    xml_parts.append(f'  <PDT A="{product_ref}" B={quoteattr(str(product_name))} />')
 
     # Farm
     display_farm = farm_name or "My Farm"
-    xml_parts.append(f'  <FRM A="{farm_ref}" B="{display_farm}" />')
+    xml_parts.append(f'  <FRM A="{farm_ref}" B={quoteattr(str(display_farm))} />')
 
     # Value Presentation (kg/ha)
     xml_parts.append(f'  <VPN A="{vpn_ref}" B="0" C="0.01" D="0" E="kg/ha" />')
@@ -281,6 +290,32 @@ def export_taskdata(
     with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("TASKDATA/TASKDATA.xml", xml_content)
         zf.writestr("TASKDATA/GRD00000.bin", grid.tobytes())
+
+    import xml.etree.ElementTree as ET
+    xml_valid = True
+    val_errors = []
+    try:
+        ET.fromstring(xml_content)
+    except ET.ParseError as e:
+        xml_valid = False
+        val_errors.append(str(e))
+
+    logger.info(
+        "[DIAG][ISOXML] field_id=%s stage=export_taskdata xml_valid=%s xsd_validation=not_run "
+        "zip_entries=%s grid_rows=%d grid_cols=%d grid_res=(%.7f, %.7f) grid_origin=(%.7f, %.7f) "
+        "zone_codes=%s validation_errors=%s",
+        field_id,
+        xml_valid,
+        ["TASKDATA/TASKDATA.xml", "TASKDATA/GRD00000.bin"],
+        meta.get("rows", 0),
+        meta.get("cols", 0),
+        meta.get("lat_res", 0.0),
+        meta.get("lon_res", 0.0),
+        meta.get("lat", 0.0),
+        meta.get("lon", 0.0),
+        list(range(0, len(zones_data) + 1)),
+        val_errors,
+    )
 
     logger.info(
         f"TaskData экспортирован: {output_path} "
