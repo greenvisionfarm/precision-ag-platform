@@ -135,9 +135,24 @@ curl http://localhost:80/api/fields -b cookies.txt
 
 ## ✅ Testing
 
+### Local Python environment
+
+The backend targets Python 3.12, matching the Docker image and CI configuration.
+Create a fresh environment and install the pinned dependencies and local packages:
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -e ./libs/dji-drone-meta -e ./libs/ag-isoxml
+.venv/bin/python -m pip install flake8
+```
+
+`requirements.txt` includes pytest and Ruff. Flake8 is installed separately because
+the CI lint job uses it.
+
 ```bash
 # Backend
-FIELD_MAPPER_ENV=test ./venv/bin/pytest tests/
+FIELD_MAPPER_ENV=test ./.venv/bin/python -m pytest tests/
 
 # Frontend
 npm test
