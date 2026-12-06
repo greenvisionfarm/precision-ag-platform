@@ -4,12 +4,13 @@ import numpy as np
 import rasterio
 import pandas as pd
 import geopandas as gpd
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Any
 from shapely.geometry import Point
 from shapely import wkt
 from scipy.interpolate import griddata
 from rasterio.transform import from_origin
+from rasterio.crs import CRS
 
 from src.services.raster_service import process_ndvi_zones
 from src.services.provider_dji import DJIProvider
@@ -24,6 +25,77 @@ class DronePoint:
     ndre: float
     alt: float = 0.0
     file_name: str = ""
+    radiometry_status: Dict[str, Any] = field(default_factory=dict)
+
+
+def _assert_channel_grids_compatible(channel_grids: Dict[str, Dict[str, Any]]) -> None:
+    """Reject spectral bands that do not describe the same decimated grid."""
+    if not channel_grids:
+        raise ValueError("At least one spectral channel grid is required")
+    reference_name, reference = next(iter(channel_grids.items()))
+    for channel_name, grid in channel_grids.items():
+        if grid.get("crs") is None:
+            raise ValueError(f"{channel_name} channel has no CRS")
+        dimensions = (grid.get("width"), grid.get("height"))
+        transform = np.asarray(grid.get("transform"), dtype=float)
+        bounds = np.asarray(grid.get("bounds"), dtype=float)
+        if min(dimensions) <= 0 or transform.size != 6 or bounds.size != 4:
+            raise ValueError(f"{channel_name} channel has invalid grid dimensions or metadata")
+        if not np.all(np.isfinite(transform)) or not np.all(np.isfinite(bounds)):
+            raise ValueError(f"{channel_name} channel has non-finite grid metadata")
+        if transform[0] * transform[4] - transform[1] * transform[3] == 0:
+            raise ValueError(f"{channel_name} channel has a degenerate affine transform")
+    reference_crs = CRS.from_user_input(reference["crs"])
+
+    for channel_name, grid in list(channel_grids.items())[1:]:
+        if grid.get("crs") is None:
+            raise ValueError(f"{channel_name} channel has no CRS")
+        try:
+            same_crs = reference_crs == CRS.from_user_input(grid["crs"])
+        except Exception as exc:
+            raise ValueError(f"{channel_name} channel has an invalid CRS") from exc
+        same_dimensions = (reference.get("width"), reference.get("height")) == (
+            grid.get("width"), grid.get("height")
+        )
+        same_transform = np.allclose(
+            reference.get("transform"), grid.get("transform"), rtol=0, atol=1e-9
+        )
+        same_bounds = np.allclose(
+            reference.get("bounds"), grid.get("bounds"), rtol=0, atol=1e-6
+        )
+        same_resolution = np.allclose(
+            reference.get("resolution"), grid.get("resolution"), rtol=0, atol=1e-9
+        )
+        if not (
+            same_crs
+            and same_dimensions
+            and same_transform
+            and same_bounds
+            and same_resolution
+        ):
+            raise ValueError(
+                f"{channel_name} channel grid does not match {reference_name}: "
+                f"crs={grid.get('crs')} dimensions={grid.get('width')}x{grid.get('height')} "
+                f"transform={grid.get('transform')} bounds={grid.get('bounds')}"
+            )
+
+
+def _calculate_spectral_index(first, second, first_valid, second_valid):
+    """Calculate an index on shared valid pixels; keep all invalid pixels NaN."""
+    if (
+        first.shape != second.shape
+        or first_valid.shape != first.shape
+        or second_valid.shape != first.shape
+    ):
+        raise ValueError("Spectral band arrays and masks must have identical shapes")
+    valid = (
+        first_valid & second_valid & np.isfinite(first) & np.isfinite(second)
+    )
+    index = np.full(first.shape, np.nan, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        np.divide(first - second, first + second + 1e-10, out=index, where=valid)
+    index[~np.isfinite(index)] = np.nan
+    return index
 
 class DroneProcessingService:
     def __init__(self):
@@ -41,32 +113,75 @@ class DroneProcessingService:
             if meta["lat"] == 0.0: continue
 
             ndvi, ndre = 0.0, 0.0
+            radiometry_status = {}
             try:
                 # 1. Нормализованный расчет NDVI (NIR & RED)
                 if 'NIR' in bands and 'RED' in bands:
-                    nir = self.provider.get_normalized_band(bands['NIR'])
-                    red = self.provider.get_normalized_band(bands['RED'])
+                    nir, nir_valid, nir_grid, nir_radiometry = self.provider.get_normalized_band(
+                        bands['NIR'], band_name="NIR", flight_id=base, return_details=True
+                    )
+                    red, red_valid, red_grid, red_radiometry = self.provider.get_normalized_band(
+                        bands['RED'], band_name="RED", flight_id=base, return_details=True
+                    )
+                    _assert_channel_grids_compatible({"NIR": nir_grid, "RED": red_grid})
+                    radiometry_status.update({"NIR": nir_radiometry, "RED": red_radiometry})
                     
                     # Индекс на массивах
-                    ndvi_arr = (nir - red) / (nir + red + 1e-10)
+                    ndvi_arr = _calculate_spectral_index(nir, red, nir_valid, red_valid)
                     # Берем медиану по кадру (центр обычно чище)
-                    ndvi = float(np.median(ndvi_arr))
+                    valid_ndvi = ndvi_arr[np.isfinite(ndvi_arr)]
+                    if valid_ndvi.size:
+                        ndvi = float(np.median(valid_ndvi))
+                        p = np.percentile(valid_ndvi, [1, 50, 99])
+                        logger.info(
+                            "[DIAG][INDEX] flight_id=%s stage=frame_ndvi index=NDVI "
+                            "min=%.4f p01=%.4f p50=%.4f p99=%.4f max=%.4f "
+                            "valid_px=%d total_px=%d",
+                            base,
+                            float(np.min(valid_ndvi)),
+                            p[0], p[1], p[2],
+                            float(np.max(valid_ndvi)),
+                            valid_ndvi.size,
+                            ndvi_arr.size,
+                        )
                 
                 # 2. Нормализованный расчет NDRE (NIR & RE)
                 if 'NIR' in bands and 'RE' in bands:
-                    nir = self.provider.get_normalized_band(bands['NIR'])
-                    re = self.provider.get_normalized_band(bands['RE'])
-                    ndre_arr = (nir - re) / (nir + re + 1e-10)
-                    ndre = float(np.median(ndre_arr))
+                    nir, nir_valid, nir_grid, nir_radiometry = self.provider.get_normalized_band(
+                        bands['NIR'], band_name="NIR", flight_id=base, return_details=True
+                    )
+                    re, re_valid, re_grid, re_radiometry = self.provider.get_normalized_band(
+                        bands['RE'], band_name="RE", flight_id=base, return_details=True
+                    )
+                    _assert_channel_grids_compatible({"NIR": nir_grid, "RE": re_grid})
+                    radiometry_status.update({"NIR": nir_radiometry, "RE": re_radiometry})
+                    ndre_arr = _calculate_spectral_index(nir, re, nir_valid, re_valid)
+                    valid_ndre = ndre_arr[np.isfinite(ndre_arr)]
+                    if valid_ndre.size:
+                        ndre = float(np.median(valid_ndre))
+                        p = np.percentile(valid_ndre, [1, 50, 99])
+                        logger.info(
+                            "[DIAG][INDEX] flight_id=%s stage=frame_ndre index=NDRE "
+                            "min=%.4f p01=%.4f p50=%.4f p99=%.4f max=%.4f "
+                            "valid_px=%d total_px=%d",
+                            base,
+                            float(np.min(valid_ndre)),
+                            p[0], p[1], p[2],
+                            float(np.max(valid_ndre)),
+                            valid_ndre.size,
+                            ndre_arr.size,
+                        )
             except Exception as e:
                 logger.error(f"Error processing {base}: {e}")
+                ndvi, ndre = 0.0, 0.0
+                radiometry_status = {}
 
             # Фильтр: отсекаем совсем пустые или ошибочные значения
             if ndvi > 0.05 or ndre > 0.05:
                 points.append(DronePoint(
                     lat=meta["lat"], lon=meta["lon"], alt=meta["alt"],
                     ndvi=ndvi, ndre=ndre,
-                    file_name=base
+                    file_name=base, radiometry_status=radiometry_status,
                 ))
         
         logger.info(f"[DIAG] Групп: {len(file_groups)} | Точек с индексами: {len(points)}")

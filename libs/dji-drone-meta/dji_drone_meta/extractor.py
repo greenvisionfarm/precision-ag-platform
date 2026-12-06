@@ -20,7 +20,8 @@ class DJIMetadataExtractor:
         meta = {
             "lat": 0.0, "lon": 0.0, "alt": 0.0,
             "black_level": 3200, "exposure_time": 1.0, "sensor_gain": 1.0,
-            "sensor_sunlight": 0.0, "calibrated": False
+            "sensor_sunlight": 0.0, "calibrated": False,
+            "_metadata_present": [],
         }
         
         try:
@@ -51,10 +52,15 @@ class DJIMetadataExtractor:
                     m = re.search(f'{xmp_tag}="([^"]+)"', header)
                     if m: 
                         val = m.group(1)
-                        if meta_key == 'calibrated':
-                            meta[meta_key] = val.lower() == 'true'
-                        else:
-                            meta[meta_key] = float(val)
+                        try:
+                            if meta_key == 'calibrated':
+                                meta[meta_key] = val.lower() == 'true'
+                            else:
+                                meta[meta_key] = float(val)
+                        except ValueError:
+                            logger.warning("Invalid DJI metadata value for %s", xmp_tag)
+                            continue
+                        meta["_metadata_present"].append(xmp_tag)
 
             # 2. Фолбэк на стандартный EXIF через PIL
             if meta["lat"] == 0.0:
