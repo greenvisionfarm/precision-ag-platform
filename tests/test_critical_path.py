@@ -52,16 +52,16 @@ def test_zoning_diversity(mock_geotiff):
 def test_vra_logic():
     # Исходные зоны: по 10 га каждая
     zones = [
-        {"name": "Низкая", "area_raw": 10.0},
-        {"name": "Средняя", "area_raw": 10.0},
-        {"name": "Высокая", "area_raw": 10.0}
+        {"name": "Низкая", "area_ha": 10.0},
+        {"name": "Средняя", "area_ha": 10.0},
+        {"name": "Высокая", "area_ha": 10.0}
     ]
     total_target = 3000.0 # Целевой объем: 3 тонны
     
     results = calculate_vra_redistribution(zones, total_target)
     
     # Считаем фактическую массу: SUM(area * rate)
-    actual_total = sum(z['rate_kg_ha'] * z['area_raw'] for z in results)
+    actual_total = sum(z['rate_kg_ha'] * z['area_ha'] for z in results)
     
     # Проверка 3: Сохранение массы (погрешность < 1%)
     assert abs(actual_total - total_target) < (total_target * 0.01)

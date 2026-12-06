@@ -32,10 +32,21 @@ def _validate_zone_geometry(geom, zone_name, field_area):
 
 
 def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
+    """Return zone WKT geometries explicitly declared in EPSG:4326.
+
+    ``field_geometry_wkt`` is also expected to use EPSG:4326 because WKT does
+    not carry CRS metadata.
+    """
     field_geom = wkt.loads(field_geometry_wkt)
 
     with rasterio.open(tif_path) as src:
-        raster_crs = src.crs.to_string() if src.crs else "EPSG:4326"
+        if src.crs is None:
+            raise ValueError("NDVI raster must declare a CRS")
+        try:
+            raster_crs_obj = pyproj.CRS.from_user_input(src.crs)
+        except Exception as exc:
+            raise ValueError(f"NDVI raster has an invalid CRS: {src.crs!r}") from exc
+        raster_crs = raster_crs_obj.to_string()
         full_h, full_w = src.shape
         nodata = src.nodata
 
@@ -43,12 +54,13 @@ def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
 
         # Трансформация геометрии в CRS растра
         field_geom_proj = field_geom
-        if raster_crs != "EPSG:4326":
+        wgs84_crs = pyproj.CRS.from_epsg(4326)
+        if raster_crs_obj != wgs84_crs:
             try:
-                project = pyproj.Transformer.from_crs("EPSG:4326", raster_crs, always_xy=True).transform
+                project = pyproj.Transformer.from_crs(wgs84_crs, raster_crs_obj, always_xy=True).transform
                 field_geom_proj = shapely_transform(project, field_geom)
             except Exception as e:
-                logger.warning(f"CRS transform failed: {e}")
+                raise ValueError(f"Could not project field geometry from EPSG:4326 to {raster_crs}") from e
 
         field_area = field_geom_proj.area
 
@@ -144,11 +156,11 @@ def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
         island_threshold = field_area * 0.0005 if field_area > 0 else 0
 
         back_project = None
-        if raster_crs != "EPSG:4326":
+        if raster_crs_obj != wgs84_crs:
             try:
-                back_project = pyproj.Transformer.from_crs(raster_crs, "EPSG:4326", always_xy=True).transform
-            except Exception:
-                pass
+                back_project = pyproj.Transformer.from_crs(raster_crs_obj, wgs84_crs, always_xy=True).transform
+            except Exception as exc:
+                raise ValueError(f"Could not transform zone geometries from {raster_crs} to EPSG:4326") from exc
 
         # Phase 1: Collect zone polygons in raster CRS, compute avg values
         raw_zones = []
@@ -189,8 +201,8 @@ def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
             if back_project:
                 try:
                     geom_4326 = shapely_transform(back_project, zone_poly)
-                except Exception:
-                    geom_4326 = zone_poly
+                except Exception as exc:
+                    raise ValueError(f"Could not transform a zone geometry from {raster_crs} to EPSG:4326") from exc
             else:
                 geom_4326 = zone_poly
             projected.append((i, geom_4326, avg_val))
@@ -228,6 +240,7 @@ def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
             results.append({
                 "name": names[i],
                 "geometry_wkt": geom_4326.wkt,
+                "geometry_crs": "EPSG:4326",
                 "avg_ndvi": avg_val,
                 "color": colors[i]
             })

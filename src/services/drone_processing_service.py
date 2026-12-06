@@ -135,11 +135,58 @@ class DroneProcessingService:
 
     def calculate_vra_rates(self, zones: List[Dict], total_fertilizer_kg: float) -> List[Dict]:
         """Расчет доз внесения с балансом массы."""
+        import pyproj
+        from shapely.ops import transform as shapely_transform
         from src.services.core_math import calculate_vra_redistribution
-        
-        # Убеждаемся что зоны имеют площади
+
+        # `geometry_wkt` carries no CRS itself; every zone must declare it.
         for z in zones:
-            geom = wkt.loads(z['geometry_wkt'])
-            z['area_raw'] = geom.area # В EPSG:3035 это уже квадратные метры
-            
-        return calculate_vra_redistribution(zones, total_fertilizer_kg)
+            geometry_crs = z.get("geometry_crs")
+            if not geometry_crs:
+                raise ValueError("Every VRA zone must declare geometry_crs")
+            try:
+                source_crs = pyproj.CRS.from_user_input(geometry_crs)
+            except Exception as exc:
+                raise ValueError(f"Invalid VRA geometry CRS: {geometry_crs!r}") from exc
+
+            try:
+                geom = wkt.loads(z["geometry_wkt"])
+            except Exception as exc:
+                raise ValueError("VRA zone has invalid geometry_wkt") from exc
+            if geom.is_empty or not geom.is_valid:
+                raise ValueError("VRA zone geometry must be valid and non-empty")
+
+            try:
+                project_to_3035 = pyproj.Transformer.from_crs(
+                    source_crs, "EPSG:3035", always_xy=True
+                ).transform
+                metric_geom = shapely_transform(project_to_3035, geom)
+            except Exception as exc:
+                raise ValueError(f"Could not project VRA zone from {geometry_crs!r} to EPSG:3035") from exc
+
+            if (
+                metric_geom.is_empty
+                or not metric_geom.is_valid
+                or not np.isfinite(metric_geom.area)
+                or metric_geom.area <= 0
+            ):
+                raise ValueError("VRA zone must have a finite, positive area after projection")
+
+            z["area_m2"] = float(metric_geom.area)
+            z["area_ha"] = z["area_m2"] / 10_000.0
+            logger.info(
+                "[DIAG][VRA] stage=pre_redistribution zone_id=%s geometry_crs=%s "
+                "area_m2=%.2f area_ha=%.6f area_crs=EPSG:3035",
+                z.get("name", "?"), source_crs.to_string(), z["area_m2"], z["area_ha"],
+            )
+
+        result = calculate_vra_redistribution(zones, total_fertilizer_kg)
+        verified_mass_kg = sum(z["area_ha"] * z["rate_kg_ha"] for z in result)
+        for z in result:
+            logger.info(
+                "[DIAG][VRA] stage=post_redistribution zone_id=%s area_ha=%.6f "
+                "rate_kg_ha=%.2f zone_mass_kg=%.4f target_total_kg=%.4f verified_total_kg=%.4f",
+                z.get("name", "?"), z["area_ha"], z["rate_kg_ha"],
+                z["area_ha"] * z["rate_kg_ha"], total_fertilizer_kg, verified_mass_kg,
+            )
+        return result
