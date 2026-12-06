@@ -21,6 +21,7 @@ from src.models.field import Field, FieldScan
 from src.tasks import huey, process_geotiff_task
 from src.utils.db_utils import db_connection
 from src.services.isoxml_service import export_isoxml
+from src.utils.archive_utils import safe_extract_zip
 from src.middleware.auth import AuthenticatedRequestHandler
 from src.constants import UPLOAD_DIR
 
@@ -211,7 +212,7 @@ class UploadHandler(AuthenticatedRequestHandler):
                 with open(zip_path, 'wb') as f:
                     f.write(uploaded_file['body'])
                 with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-                    zip_ref.extractall(tmpdir)
+                    safe_extract_zip(zip_ref, tmpdir)
                 shp_file = next(
                     (os.path.join(r, f) for r, _, fs in os.walk(tmpdir) for f in fs if f.endswith('.shp')),
                     None

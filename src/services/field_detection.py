@@ -10,6 +10,7 @@ from typing import List, Optional, Tuple
 
 from shapely.geometry import Point
 from shapely.wkt import loads as wkt_loads
+from src.utils.archive_utils import safe_extract_zip
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ def detect_field_from_gps(
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
             with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-                zip_ref.extractall(tmpdir)
+                safe_extract_zip(zip_ref, tmpdir)
 
                 # Приоритет 1: PPK GPS из .MRK файла (точность ±2см)
                 mrk_path = provider.find_mrk_file(tmpdir)

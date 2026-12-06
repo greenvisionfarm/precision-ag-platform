@@ -284,12 +284,14 @@ class TestOrthomosaicTask:
             with zipfile.ZipFile(zip_path, 'w') as zf:
                 zf.writestr("dummy.txt", "data")
 
-            with patch('src.services.orthomosaic_service.OrthomosaicService', return_value=mock_ortho_svc):
+            with patch('db.Field.get_by_id', return_value=MagicMock(geometry_wkt="POLYGON EMPTY")), \
+                 patch('src.services.drone_pipeline.db_connection'), \
+                 patch('src.services.orthomosaic_pipeline.OrthomosaicService', return_value=mock_ortho_svc):
                 results = _process_orthomosaic_impl(zip_path, field_id=1)
 
                 assert results["success"] is False
                 assert "Ошибка склейки" in results["error"]
-                assert not os.path.exists(zip_path)
+                assert os.path.exists(zip_path)
 
     def test_impl_success(self):
         """Task completes successfully with stitching and zones."""
@@ -327,15 +329,17 @@ class TestOrthomosaicTask:
             with zipfile.ZipFile(zip_path, 'w') as zf:
                 zf.writestr("dummy.txt", "data")
 
-            with patch('src.services.orthomosaic_service.OrthomosaicService', return_value=mock_ortho_svc), \
-                 patch('src.services.drone_processing_service.DroneProcessingService', return_value=mock_drone_svc), \
+            with patch('db.Field.get_by_id', return_value=mock_field_inst), \
+                 patch('src.services.drone_pipeline.db_connection'), \
+                 patch('src.services.orthomosaic_pipeline.OrthomosaicService', return_value=mock_ortho_svc), \
+                 patch('src.services.orthomosaic_pipeline.DroneProcessingService', return_value=mock_drone_svc), \
                  patch('db.Field') as mock_field, \
                  patch('db.FieldScan') as mock_field_scan, \
                  patch('db.FieldZone', mock_field_zone), \
                  patch('db.database', mock_database), \
-                 patch('src.tasks.db_connection'), \
+                 patch('src.services.drone_pipeline.db_connection'), \
                  patch('src.constants.UPLOAD_DIR', '/tmp/uploads'), \
-                 patch('src.services.crop_classifier.classify_from_raster', return_value={"crop_type": "wheat", "confidence": 0.8}), \
+                 patch('src.services.drone_pipeline.classify_from_raster', return_value={"crop_type": "wheat", "confidence": 0.8}), \
                  patch('shutil.copy2'):
 
                 mock_field.get_by_id.return_value = mock_field_inst

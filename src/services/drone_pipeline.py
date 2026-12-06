@@ -15,6 +15,7 @@ import numpy as np
 
 from src.services.crop_classifier import classify_from_raster
 from src.utils.db_utils import db_connection
+from src.utils.archive_utils import safe_extract_zip
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ class DronePipeline(ABC):
         try:
             with tempfile.TemporaryDirectory() as tmpdir:
                 with zipfile.ZipFile(zip_path, 'r') as zf:
-                    zf.extractall(tmpdir)
+                    safe_extract_zip(zf, tmpdir)
 
                 with db_connection():
                     field = Field.get_by_id(field_id)
@@ -118,7 +119,8 @@ class DronePipeline(ABC):
             if scan_id:
                 self._mark_scan_failed(scan_id)
 
-        if os.path.exists(zip_path):
+        # Keep the source archive available for retry/diagnosis after failures.
+        if results["success"] and os.path.exists(zip_path):
             os.remove(zip_path)
 
         return results
