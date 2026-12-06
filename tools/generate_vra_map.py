@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import logging
 import os
+import math
 import pyproj
 from rasterio.warp import Resampling, reproject
 
@@ -142,12 +143,24 @@ class VRAMapper:
         self.ndre_path = ndre_path
 
     def generate_vra(self, target_avg_rate_kg_ha=200, output_path="vra_map.tif"):
+        if not math.isfinite(target_avg_rate_kg_ha) or target_avg_rate_kg_ha < 0:
+            raise ValueError("target_avg_rate_kg_ha must be finite and non-negative")
         logger.info(f"Loading indices...")
         with rasterio.open(self.ndvi_path) as s_ndvi, rasterio.open(self.ndre_path) as s_ndre:
             ndvi_source = s_ndvi.read(1)
             ndre_source = s_ndre.read(1)
             profile = s_ndvi.profile
-            res_x, res_y = s_ndvi.res
+            logger.info(
+                "[DIAG][BANDS] stage=load_ndvi file=%s band=NDVI shape=%s dtype=%s crs=%s transform=%s res=%s nodata=%s",
+                self.ndvi_path, ndvi_source.shape, s_ndvi.dtypes[0], s_ndvi.crs.to_string() if s_ndvi.crs else None,
+                tuple(s_ndvi.transform)[:6], s_ndvi.res, s_ndvi.nodata
+            )
+
+            logger.info(
+                "[DIAG][BANDS] stage=load_ndre file=%s band=NDRE shape=%s dtype=%s crs=%s transform=%s res=%s nodata=%s",
+                self.ndre_path, ndre_source.shape, s_ndre.dtypes[0], s_ndre.crs.to_string() if s_ndre.crs else None,
+                tuple(s_ndre.transform)[:6], s_ndre.res, s_ndre.nodata
+            )
 
             ndvi, ndre, ndvi_valid, ndre_valid, _ = _align_ndre_to_ndvi(
                 s_ndvi, s_ndre, ndvi_source, ndre_source
@@ -155,7 +168,16 @@ class VRAMapper:
 
         # 1. Composite Health Index (70/30)
         # Filter out invalid values and non-field areas (NDVI < 0.2)
-        mask = ndvi_valid & ndre_valid & (ndvi > 0.2) & (ndvi <= 1.0)
+        mask = (
+            ndvi_valid
+            & ndre_valid
+            & np.isfinite(ndvi)
+            & np.isfinite(ndre)
+            & (ndvi > 0.2)
+            & (ndvi <= 1.0)
+            & (ndre >= -1.0)
+            & (ndre <= 1.0)
+        )
         chi = 0.7 * ndvi + 0.3 * ndre
         
         valid_chi = chi[mask]
@@ -186,25 +208,49 @@ class VRAMapper:
             0: 0.0  # Non-field
         }
 
-        # 4. Mass Balance Calculation
-        pixel_area_m2 = abs(res_x * res_y)
+        # 4. Mass Balance Calculation. The affine determinant is pixel area
+        # even when the grid is rotated or sheared.
+        affine = profile["transform"]
+        pixel_area_m2 = abs(affine.a * affine.e - affine.b * affine.d)
+        if not math.isfinite(pixel_area_m2) or pixel_area_m2 <= 0:
+            raise ValueError("NDVI raster affine transform has invalid pixel area")
         pixel_area_ha = pixel_area_m2 / 10000.0
         field_area_ha = np.sum(mask) * pixel_area_ha
-        
         target_total_mass_kg = target_avg_rate_kg_ha * field_area_ha
-        
-        # Calculate uncorrected total mass with base multipliers
-        raw_total_mass = 0
+        max_feasible_mass_kg = 500.0 * field_area_ha
+        if target_total_mass_kg > max_feasible_mass_kg:
+            raise ValueError(
+                f"Requested fertilizer mass {target_total_mass_kg:.6f} kg exceeds "
+                f"the maximum feasible mass {max_feasible_mass_kg:.6f} kg under "
+                "the 500.0 kg/ha rate cap"
+            )
+
         zone_areas_ha = {}
+        active = set()
         for z in range(1, 5):
             count = np.sum(zones == z)
             area_ha = count * pixel_area_ha
             zone_areas_ha[z] = area_ha
-            raw_total_mass += area_ha * multipliers[z] * target_avg_rate_kg_ha
+            if area_ha > 0:
+                active.add(z)
 
-        # Correction factor to match exact target mass
-        correction_factor = target_total_mass_kg / raw_total_mass
-        final_rates = {z: multipliers[z] * target_avg_rate_kg_ha * correction_factor for z in range(1, 5)}
+        final_rates = {z: 0.0 for z in range(1, 5)}
+        remaining_mass_kg = target_total_mass_kg
+        while active and remaining_mass_kg > 1e-9:
+            weighted_area = sum(zone_areas_ha[z] * multipliers[z] for z in active)
+            if weighted_area <= 0 or not math.isfinite(weighted_area):
+                raise ValueError("VRA zone weights must have finite positive area")
+            base_rate = remaining_mass_kg / weighted_area
+            capped = [z for z in active if base_rate * multipliers[z] > 500.0]
+            if not capped:
+                for z in active:
+                    final_rates[z] = base_rate * multipliers[z]
+                remaining_mass_kg = 0.0
+                break
+            for z in capped:
+                final_rates[z] = 500.0
+                remaining_mass_kg -= zone_areas_ha[z] * 500.0
+                active.remove(z)
         final_rates[0] = 0.0
 
         logger.info(f"Field Area: {field_area_ha:.2f} ha")
@@ -222,12 +268,24 @@ class VRAMapper:
             vra_map[zones == z] = rate
 
         # 6. Safety Check: Total Mass Verification
-        actual_total_mass = np.sum(vra_map) * pixel_area_ha
-        error_pct = abs(actual_total_mass - target_total_mass_kg) / target_total_mass_kg * 100
+        actual_total_mass = sum(
+            zone_areas_ha[z] * final_rates[z] for z in range(1, 5)
+        )
+        if not math.isclose(actual_total_mass, target_total_mass_kg, rel_tol=1e-9, abs_tol=1e-6):
+            raise RuntimeError(
+                f"VRA mass-balance verification failed: target={target_total_mass_kg:.6f} "
+                f"kg actual={actual_total_mass:.6f} kg"
+            )
+        error_pct = (
+            abs(actual_total_mass - target_total_mass_kg) / target_total_mass_kg * 100
+            if target_total_mass_kg > 0 else 0.0
+        )
         
         print(f"\nMass Balance Check: {actual_total_mass:.1f} kg (Error: {error_pct:.4f}%)")
 
         # Save to GeoTIFF
+        profile.pop("blockxsize", None)
+        profile.pop("blockysize", None)
         profile.update(dtype=rasterio.float32, count=1, nodata=0)
         with rasterio.open(output_path, 'w', **profile) as dst:
             dst.write(vra_map, 1)

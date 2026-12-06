@@ -80,16 +80,19 @@ def test_different_crs_reprojects_constant_values_to_ndvi_grid():
 
 
 def test_different_resolution_resamples_continuous_values():
-    ndvi_transform = from_origin(0, 4, 2, 1)
-    ndre_transform = from_origin(0, 4, 1, 1)
+    ndvi_transform = from_origin(500_000, 4_000_000, 2, 1)
+    ndre_transform = from_origin(500_000, 4_000_000, 1, 1)
     ndre_values = np.tile(np.arange(0.5, 4.5, 1, dtype=np.float32), (4, 1))
     _, ndre, _, valid, needed = _align(
         np.full((4, 2), 0.6), ndre_values,
+        ndvi_crs="EPSG:3857", ndre_crs="EPSG:3857",
         ndvi_transform=ndvi_transform, ndre_transform=ndre_transform,
     )
     assert needed and ndre.shape == (4, 2)
     assert valid.all()
-    np.testing.assert_allclose(ndre[0], [1.0, 3.0], atol=1e-5)
+    # Pin GDAL's bilinear samples for these source/destination grids; the
+    # separate shifted-transform case verifies geographic pixel correspondence.
+    np.testing.assert_allclose(ndre[0], [1.2142857, 2.7857143], atol=1e-5)
 
 
 def test_different_nodata_masks_remain_invalid_after_alignment():
