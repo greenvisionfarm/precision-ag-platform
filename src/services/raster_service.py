@@ -1,8 +1,8 @@
 
 import numpy as np
 import rasterio
-import rasterio.mask
 from rasterio import features
+from rasterio.features import geometry_mask
 from rasterio.transform import Affine
 from shapely.geometry import shape
 from shapely.ops import unary_union
@@ -38,6 +38,8 @@ def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
     not carry CRS metadata.
     """
     field_geom = wkt.loads(field_geometry_wkt)
+    if field_geom.is_empty or not field_geom.is_valid:
+        raise ValueError("Field geometry must be valid and non-empty")
 
     with rasterio.open(tif_path) as src:
         if src.crs is None:
@@ -69,30 +71,33 @@ def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
         downsample = 1
         if total > MAX_PROCESSED_PIXELS:
             downsample = max(1, int(np.ceil(np.sqrt(total / MAX_PROCESSED_PIXELS))))
-        ds_h = full_h // downsample
-        ds_w = full_w // downsample
+        ds_h = max(1, full_h // downsample)
+        ds_w = max(1, full_w // downsample)
         logger.info(f"Processing at {ds_w}x{ds_h} (downsample={downsample})")
 
-        # Читаем растр сразу уменьшенным
-        if downsample > 1:
-            data = src.read(1, out_shape=(ds_h, ds_w))
-            # Масштабируем transform
-            out_transform = src.transform * Affine.scale(downsample, downsample)
-        else:
-            try:
-                out_image, out_transform = rasterio.mask.mask(src, [field_geom_proj], crop=True)
-                data = out_image[0]
-            except Exception as e:
-                logger.warning(f"Mask failed: {e}, reading full")
-                data = src.read(1)
-                out_transform = src.transform
+        # Preserve the exact dataset extent, including non-divisible dimensions.
+        scale_x = full_w / ds_w
+        scale_y = full_h / ds_h
+        out_transform = src.transform * Affine.scale(scale_x, scale_y)
+        data = src.read(1, out_shape=(ds_h, ds_w)).astype(np.float64, copy=False)
+        source_valid = src.read_masks(
+            1, out_shape=(ds_h, ds_w), resampling=rasterio.enums.Resampling.nearest
+        ) > 0
+        source_valid &= np.isfinite(data)
+        if nodata is not None:
+            source_valid &= ~np.isnan(data) if np.isnan(nodata) else (data != nodata)
+        field_valid = geometry_mask(
+            [field_geom_proj.__geo_interface__],
+            out_shape=data.shape,
+            transform=out_transform,
+            invert=True,
+        )
+        source_valid &= field_valid
 
         logger.info(f"Data ready: shape={data.shape}, transform={out_transform}")
 
         # Фильтрация
-        non_zero = data[(data != 0)]
-        if nodata is not None:
-            non_zero = non_zero[non_zero != nodata]
+        non_zero = data[source_valid & (data != 0)]
 
         data_min = float(np.min(non_zero)) if len(non_zero) > 0 else 0
         data_max = float(np.max(non_zero)) if len(non_zero) > 0 else 0
@@ -101,11 +106,9 @@ def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
         if data_max > 1.5:
             data = data.astype(np.float64)
             if data_max > 0:
-                data = data / data_max
+                data[source_valid] = data[source_valid] / data_max
 
-        valid_mask = (data > 0.05) & (data <= 1.0)
-        if nodata is not None:
-            valid_mask &= (data != nodata)
+        valid_mask = source_valid & (data > 0.05) & (data <= 1.0)
         valid_data = data[valid_mask]
 
         if len(valid_data) < 100:
@@ -113,6 +116,15 @@ def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
             return []
 
         logger.info(f"Valid: {len(valid_data)} / {data.size} ({100*len(valid_data)/data.size:.1f}%)")
+        p_idx = np.percentile(valid_data, [1, 50, 99])
+        nodata_px = int(np.sum(data == nodata)) if nodata is not None else 0
+        logger.info(
+            "[DIAG][INDEX] file=%s stage=zoning index=RASTER min=%.4f p01=%.4f p50=%.4f p99=%.4f max=%.4f "
+            "valid_px=%d nodata_px=%d valid_pct=%.2f crs=%s transform=%s",
+            tif_path, float(np.min(valid_data)), p_idx[0], p_idx[1], p_idx[2], float(np.max(valid_data)),
+            len(valid_data), nodata_px, 100.0 * len(valid_data) / data.size,
+            raster_crs, tuple(out_transform)[:6],
+        )
 
         # Классификация
         labels = np.full(data.shape, -1, dtype=np.int16)
@@ -139,6 +151,7 @@ def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
 
         # Сглаживание: крупный медианный фильтр + удаление мелких компонентов
         labels = ndimage.median_filter(labels, size=7)
+        labels[~valid_mask] = -1
 
         # Удаляем мелкие компоненты
         min_component_size = max(50, data.size // 20_000)
@@ -148,6 +161,7 @@ def process_ndvi_zones(tif_path, field_geometry_wkt, num_zones=3):
                 component = (cleaned == feat_id)
                 if component.sum() < min_component_size:
                     labels[component] = -1
+        labels[~valid_mask] = -1
         logger.info(f"Post-morphology: min_component={min_component_size}px")
 
         # Векторизация
