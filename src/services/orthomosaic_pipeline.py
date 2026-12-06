@@ -29,7 +29,7 @@ class OrthomosaicPipeline(DronePipeline):
             temp_tif = os.path.join(tmpdir, "ndvi_grid.tif")
             zones = drone_service.create_grid_and_zone(points, field_wkt, temp_tif)
 
-            if total_fertilizer_kg:
+            if total_fertilizer_kg is not None:
                 zones = drone_service.calculate_vra_rates(zones, total_fertilizer_kg)
 
         return {

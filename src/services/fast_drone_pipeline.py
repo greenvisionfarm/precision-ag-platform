@@ -21,7 +21,7 @@ class FastDronePipeline(DronePipeline):
         temp_tif = os.path.join(tmpdir, "grid_temp.tif")
         zones = service.create_grid_and_zone(points, field_wkt, temp_tif)
 
-        if total_fertilizer_kg:
+        if total_fertilizer_kg is not None:
             zones = service.calculate_vra_rates(zones, total_fertilizer_kg)
 
         return {
